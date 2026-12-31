@@ -85,7 +85,9 @@ register in `VANTAGE_FEATURE_INVENTORY.md`.
 - The provider is registered as `vantage`: the symbol grammar only accepts
   `[A-Za-z0-9_.]` in a `name:SYMBOL` prefix, so a hyphenated provider name resolves to no
   provider and the chart silently loads zero bars.
-- Opening the Watchlist or Scanner panel costs one request per symbol per render, and the
-  panel re-renders on every chart `load:end` and `market:changed` event. With four cells
-  starting at once the preview logged 30 ticker requests in half a second. It is bounded, not
-  a runaway loop, but it should be debounced or cached before the watchlist polls on a timer.
+- The intelligence panel refreshes only for the ACTIVE chart's `load:start`, `load:end` and
+  `market:changed` events, coalesced into one render, and its nine-timeframe frames are cached
+  per symbol for a minute and shared between simultaneous callers. Opening the Watchlist or
+  Scanner panel costs one request per symbol, at tab open only. A symbol no provider serves
+  parks its chart load, so the analyst shows its no-data state instead of reading a bias for
+  that symbol from the market API.

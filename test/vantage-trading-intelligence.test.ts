@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { OHLCV } from '../src/core/model/ohlcv';
+import { VantageAiAnalyst } from '../frontend/modules/ai-analyst';
+import { loadFramesCached } from '../frontend/modules/market-data';
 import { fetchWatchlistTickers } from '../frontend/modules/trading-intelligence';
+import { VANTAGE_MTF_TIMEFRAMES } from '../src/vantage';
 
 describe('VANTAGE trading intelligence', () => {
   afterEach(() => {
@@ -31,5 +35,153 @@ describe('VANTAGE trading intelligence', () => {
     expect(tickers).toHaveLength(1);
     expect(tickers[0]?.symbol).toBe('BTCUSDT');
     expect(tickers[0]?.price).toBe(50000);
+  });
+});
+
+function makeBars(count: number): OHLCV[] {
+  return Array.from({ length: count }, (_, index) => ({
+    time: 1_700_000_000_000 + index * 3_600_000,
+    open: 100 + index,
+    high: 101 + index,
+    low: 99 + index,
+    close: 100.5 + index,
+    volume: 10 + index,
+  }));
+}
+
+function historyFetch(calls: string[]): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    return new Response(JSON.stringify({ bars: makeBars(40) }), { status: 200 });
+  }) as typeof fetch;
+}
+
+/** The chart surface the analyst reads — only what captureVantageContext touches. */
+function chartStub(bars: OHLCV[], symbol: string): { active: { chart: Record<string, unknown> } } {
+  const chart: Record<string, unknown> = {
+    bars: (limit?: number) => (limit ? bars.slice(-limit) : bars),
+    market: { symbol, timeframe: '60' },
+    data: { resolve: () => (bars.length > 0 ? { provider: 'vantage' } : null) },
+    symbolFacts: () => ({}),
+    getVisibleRange: () => ({ from: 0, to: 0 }),
+    replay: { state: {} },
+    indicators: () => [],
+    drawings: { all: () => [] },
+    inspect: () => ({}),
+    renderer: { dataWindowReadout: () => ({}) },
+  };
+  return { active: { chart } };
+}
+
+function hostStub(): { innerHTML: string; querySelectorAll: () => [] } {
+  return { innerHTML: '', querySelectorAll: () => [] };
+}
+
+function analystFor(host: unknown, workspace: unknown): VantageAiAnalyst {
+  return new VantageAiAnalyst(
+    host as HTMLElement,
+    () => workspace as never,
+    { layers: { structure: false, liquidity: false, setup: false, ict: false }, onLayersChanged: () => {} },
+  );
+}
+
+describe('VANTAGE analyst refresh', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('serves repeated multi-timeframe requests for one symbol from the cache', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+
+    await loadFramesCached('CACHETEST', VANTAGE_MTF_TIMEFRAMES, 200);
+    const first = calls.length;
+    await loadFramesCached('CACHETEST', VANTAGE_MTF_TIMEFRAMES, 200);
+    await loadFramesCached('CACHETEST', VANTAGE_MTF_TIMEFRAMES, 200);
+
+    expect(first).toBe(VANTAGE_MTF_TIMEFRAMES.length);
+    expect(calls.length).toBe(first);
+  });
+
+  it('shares one in-flight fetch set between callers asking at the same moment', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+
+    await Promise.all([
+      loadFramesCached('DEDUPETEST', VANTAGE_MTF_TIMEFRAMES, 200),
+      loadFramesCached('DEDUPETEST', VANTAGE_MTF_TIMEFRAMES, 200),
+    ]);
+
+    expect(calls.length).toBe(VANTAGE_MTF_TIMEFRAMES.length);
+  });
+
+  it('does not remember a provider answer that came back empty', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', (async (input: string | URL | Request) => {
+      calls.push(String(input));
+      return new Response(JSON.stringify({ bars: [] }), { status: 200 });
+    }) as typeof fetch);
+
+    await loadFramesCached('EMPTYTEST', VANTAGE_MTF_TIMEFRAMES, 200);
+    const first = calls.length;
+    await loadFramesCached('EMPTYTEST', VANTAGE_MTF_TIMEFRAMES, 200);
+
+    expect(calls.length).toBe(first * 2);
+  });
+
+  it('refetches for a different symbol instead of reusing another symbol\'s frames', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+
+    await loadFramesCached('SYMA', VANTAGE_MTF_TIMEFRAMES, 200);
+    const first = calls.length;
+    await loadFramesCached('SYMB', VANTAGE_MTF_TIMEFRAMES, 200);
+
+    expect(calls.length).toBe(first * 2);
+  });
+
+  it('renders the analyst twice for one symbol without a second fan-out of history requests', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+    const host = hostStub();
+    const analyst = analystFor(host, chartStub(makeBars(300), 'RENDERTEST'));
+
+    await analyst.render();
+    const first = calls.length;
+    await analyst.render();
+
+    expect(first).toBe(VANTAGE_MTF_TIMEFRAMES.length);
+    expect(calls.length).toBe(first);
+    expect(analyst.snapshot?.symbol).toBe('RENDERTEST');
+    expect(host.innerHTML).toContain('RENDERTEST');
+  });
+
+  it('shows no bias or multi-timeframe table when the active chart has no bars', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+    const host = hostStub();
+    const analyst = analystFor(host, chartStub([], 'UNSERVED'));
+
+    await analyst.render();
+
+    expect(calls).toHaveLength(0);
+    expect(analyst.snapshot).toBeNull();
+    expect(host.innerHTML).toContain('NO MARKET DATA');
+    expect(host.innerHTML).not.toContain('Multi-timeframe');
+  });
+
+  it('waits for a registered provider\'s bars instead of reporting the symbol unserved', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+    const host = hostStub();
+    const workspace = chartStub([], 'LOADING');
+    (workspace.active.chart.data as { resolve: () => unknown }).resolve = () => ({ provider: 'vantage' });
+    const analyst = analystFor(host, workspace);
+
+    await analyst.render();
+
+    expect(calls).toHaveLength(0);
+    expect(host.innerHTML).toContain('AWAITING BARS');
+    expect(host.innerHTML).not.toContain('NO MARKET DATA');
   });
 });

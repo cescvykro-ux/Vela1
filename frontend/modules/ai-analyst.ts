@@ -15,7 +15,7 @@ import {
   type VantageStructure,
   type VantageTradeSetup,
 } from '../../src/vantage';
-import { loadFrames } from './market-data';
+import { loadFramesCached } from './market-data';
 
 export interface VantageLayerState {
   structure: boolean;
@@ -68,12 +68,23 @@ export class VantageAiAnalyst {
   async render(): Promise<void> {
     const chart = this.getWorkspace().active.chart;
     const context = captureVantageContext(chart, { bars: 500 });
+    const symbol = context.market.symbol ?? 'BTCUSDT';
+    const timeframe = context.market.timeframe ?? '—';
+
+    if (context.latest === null) {
+      // The analyst reads the active chart's own bars. When it has none, fetching this
+      // symbol elsewhere would report a bias the chart itself cannot show.
+      this.snapshot = null;
+      this.paintUnavailable(symbol, timeframe, context.resolvedProvider);
+      this.options.onLayersChanged();
+      return;
+    }
+
     const analysis = analyzeVantageContext(context);
     const structure = analyzeVantageStructure(context.bars);
     const ict = analyzeVantageIctLevels(context.bars);
     const sessions = analyzeVantageSessions(context.bars);
-    const symbol = context.market.symbol ?? 'BTCUSDT';
-    const frames = await loadFrames(symbol, VANTAGE_MTF_TIMEFRAMES, 200);
+    const frames = await loadFramesCached(symbol, VANTAGE_MTF_TIMEFRAMES, 200);
     const bias = analyzeVantageBias(frames);
     const setup = buildVantageSetup(structure, {
       price: context.latest?.close ?? 0,
@@ -83,9 +94,27 @@ export class VantageAiAnalyst {
       riskPercent: PAPER_RISK_PERCENT,
     });
 
-    this.snapshot = { symbol, timeframe: context.market.timeframe ?? '—', analysis, structure, ict, sessions, bias, setup };
+    this.snapshot = { symbol, timeframe, analysis, structure, ict, sessions, bias, setup };
     this.paint();
     this.options.onLayersChanged();
+  }
+
+  private paintUnavailable(symbol: string, timeframe: string, provider: string | null): void {
+    // No provider at all is a dead end; a registered provider with no bars yet is a chart
+    // that is still loading (or whose source came back empty).
+    const state = provider === null ? 'NO MARKET DATA' : 'AWAITING BARS';
+    const source = provider === null
+      ? 'No registered provider can serve this symbol.'
+      : `The ${escapeHtml(provider)} chart has not painted its bars yet.`;
+    this.host.innerHTML = `
+      <div class="analyst-head">
+        <div>
+          <div class="analyst-symbol">${escapeHtml(symbol)} · ${escapeHtml(timeframe)}</div>
+          <div class="analyst-bias neutral">${state}</div>
+        </div>
+        <div class="analyst-price">—</div>
+      </div>
+      <p class="panel-message">The analyst reads the active chart's own bars, and this chart has none. ${source} No bias, structure or multi-timeframe table is shown until the chart loads.</p>`;
   }
 
   private paint(): void {

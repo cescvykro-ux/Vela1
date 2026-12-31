@@ -37,7 +37,9 @@ defect.
 - `test/vantage-risk` — position size and direction-aware risk/reward validation.
 - `test/vantage-market-provider` — the `vantage` provider name, timeframe normalisation and
   45m/3h aggregation.
-- `test/vantage-trading-intelligence` — watchlist ticker fetching.
+- `test/vantage-trading-intelligence` — watchlist ticker fetching, the per-symbol frame
+  cache with in-flight de-duplication, and the analyst's no-bars states (unserved symbol,
+  registered provider still loading).
 
 ## Live stack probes
 
@@ -86,3 +88,15 @@ Driven in the preview against the live stack:
   BTCUSD (registered: vantage)") still produced a bias and a nine-row MTF table in the analyst
   panel, because the frames come from `/api/market/history` rather than from the chart. The
   panel and the chart disagree in that state.
+
+## Panel refresh checks
+
+Re-run after the refresh fix, against the live stack:
+
+| Check | Result |
+| --- | --- |
+| Symbol switch with the panel open | exactly nine `/api/market/history?limit=200` calls — one set for the nine analysed timeframes — while each chart cell issued its own 500-bar load |
+| Timeframe switch on the active chart | no new `limit=200` calls; the panel header followed the chart from 60 to 240 |
+| Unserved symbol (`ZZZUSDT`) | chart parked at zero bars; panel showed `ZZZUSDT · 60` with `NO MARKET DATA`, no multi-timeframe table and zero history calls for that symbol |
+| Watchlist tab | five ticker calls and five rows on open; a following timeframe change left both counts unchanged |
+| `test/vantage-trading-intelligence` | 8 tests pass; the frame-cache and no-bars tests fail when the cache and the early return are removed |
