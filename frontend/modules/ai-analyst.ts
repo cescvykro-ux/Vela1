@@ -58,6 +58,10 @@ const LAYER_LABELS: Array<{ key: keyof VantageLayerState; label: string }> = [
 
 export class VantageAiAnalyst {
   snapshot: VantageAnalystSnapshot | null = null;
+  /** The market the panel is currently describing — analysis or the no-data state. */
+  private paintedMarket: { symbol: string; timeframe: string } | null = null;
+  /** Bumped by every render and every market change; a superseded render never paints. */
+  private renderId = 0;
 
   constructor(
     private readonly host: HTMLElement,
@@ -65,11 +69,30 @@ export class VantageAiAnalyst {
     private readonly options: { layers: VantageLayerState; onLayersChanged: () => void },
   ) {}
 
+  /**
+   * Drops an analysis that belongs to another market, before anything is fetched. The chart
+   * blanks its candles the moment its market identity changes, so a snapshot built from them
+   * describes a series the chart no longer shows: a symbol the provider rejects would keep
+   * the previous market's bias and multi-timeframe table on screen until its empty answer
+   * settles — or forever, when the load parks. A reload of the SAME market is left alone.
+   */
+  syncToChart(): void {
+    const chart = this.getWorkspace().active.chart;
+    const symbol = chart.market.symbol ?? 'BTCUSDT';
+    const timeframe = chart.market.timeframe ?? '—';
+    if (this.dropStaleSnapshot(symbol, timeframe, chart.data.resolve(symbol)?.provider ?? null)) {
+      this.renderId += 1; // a render still waiting on the old market's frames must not repaint it
+    }
+  }
+
   async render(): Promise<void> {
     const chart = this.getWorkspace().active.chart;
     const context = captureVantageContext(chart, { bars: 500 });
     const symbol = context.market.symbol ?? 'BTCUSDT';
     const timeframe = context.market.timeframe ?? '—';
+    const renderId = ++this.renderId;
+
+    this.dropStaleSnapshot(symbol, timeframe, context.resolvedProvider);
 
     if (context.latest === null) {
       // The analyst reads the active chart's own bars. When it has none, fetching this
@@ -85,6 +108,9 @@ export class VantageAiAnalyst {
     const ict = analyzeVantageIctLevels(context.bars);
     const sessions = analyzeVantageSessions(context.bars);
     const frames = await loadFramesCached(symbol, VANTAGE_MTF_TIMEFRAMES, 200);
+    // The chart may have moved to another market while these frames were in flight; a newer
+    // render, or the market change itself, owns the panel from here on.
+    if (renderId !== this.renderId || !this.isCurrentMarket(symbol, timeframe)) return;
     const bias = analyzeVantageBias(frames);
     const setup = buildVantageSetup(structure, {
       price: context.latest?.close ?? 0,
@@ -99,7 +125,27 @@ export class VantageAiAnalyst {
     this.options.onLayersChanged();
   }
 
+  /**
+   * Clears the panel when the market it describes is no longer the chart's. Returns whether
+   * anything was dropped, so a caller can retire the renders still in flight for it.
+   */
+  private dropStaleSnapshot(symbol: string, timeframe: string, provider: string | null): boolean {
+    const painted = this.paintedMarket;
+    if (painted && painted.symbol === symbol && painted.timeframe === timeframe) return false;
+    if (!painted && !this.snapshot) return false; // nothing on screen yet
+    this.snapshot = null;
+    this.paintUnavailable(symbol, timeframe, provider);
+    this.options.onLayersChanged();
+    return true;
+  }
+
+  private isCurrentMarket(symbol: string, timeframe: string): boolean {
+    const market = this.getWorkspace().active.chart.market;
+    return (market.symbol ?? 'BTCUSDT') === symbol && (market.timeframe ?? '—') === timeframe;
+  }
+
   private paintUnavailable(symbol: string, timeframe: string, provider: string | null): void {
+    this.paintedMarket = { symbol, timeframe };
     // No provider at all is a dead end; a registered provider with no bars yet is a chart
     // that is still loading (or whose source came back empty).
     const state = provider === null ? 'NO MARKET DATA' : 'AWAITING BARS';
@@ -121,6 +167,7 @@ export class VantageAiAnalyst {
     const snapshot = this.snapshot;
     if (!snapshot) return;
     const { analysis, structure, ict, sessions, bias, setup, symbol, timeframe } = snapshot;
+    this.paintedMarket = { symbol, timeframe };
     const biasClass = bias.bias === 'bullish' ? 'bull' : bias.bias === 'bearish' ? 'bear' : 'neutral';
     const setupClass = setup.direction === 'long' ? 'bull' : setup.direction === 'short' ? 'bear' : 'neutral';
 

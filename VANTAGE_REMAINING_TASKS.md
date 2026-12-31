@@ -19,7 +19,8 @@ the gap register in `VANTAGE_FEATURE_INVENTORY.md`.
 The panel now refreshes only for the active chart's own events, coalesced into one render, and
 caches the nine-timeframe frames per symbol for a minute with in-flight de-duplication. The
 watchlist fetches at tab open only. A chart with no bars shows the analyst's no-data state
-instead of a bias fetched for that symbol elsewhere.
+instead of a bias fetched for that symbol elsewhere, and switching the active chart's market
+clears the previous market's bias and table at once rather than at the settle refresh.
 
 Still open from that work:
 

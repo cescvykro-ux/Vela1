@@ -261,5 +261,4 @@ ships today.
 | Paper fills are not marked on the chart | Fills appear in the Orders table only; `MarksControl` could place them. | `src/core/MarksControl.ts` |
 | Paper positions are not modeled | The Positions tab is an empty state. | `backend/market-server.mjs` |
 | No automated browser test suite for the VANTAGE shell | The terminal is verified by scripted preview probes, not by a committed e2e suite. | `test/` |
-| A rejected symbol still feeds the analyst | A cell showing "No registered provider serves …" (for example `BTCUSD`, which the provider's symbol list does not contain) still gets a bias and MTF table, because `loadFrames` asks the market API directly instead of using the chart's own series. The panel and the chart then disagree. | `frontend/modules/ai-analyst.ts`, `frontend/modules/market-data.ts` |
 | Live provider behaviour depends on outbound network access | Binance public endpoints must be reachable; nothing is fabricated when they are not. | `backend/market-server.mjs` |

@@ -91,3 +91,7 @@ register in `VANTAGE_FEATURE_INVENTORY.md`.
   Scanner panel costs one request per symbol, at tab open only. A symbol no provider serves
   parks its chart load, so the analyst shows its no-data state instead of reading a bias for
   that symbol from the market API.
+- The analyst's state is bound to the market that produced it: when the active chart's
+  identity changes, the panel drops the previous market's bias, structure and multi-timeframe
+  table immediately (on `load:start`, before any fetch) and retires the render still waiting
+  on the old symbol's frames. A reload of the same market keeps the painted analysis.

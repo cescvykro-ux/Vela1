@@ -285,7 +285,13 @@ function bindPanelEvents(cell: ChartCell): void {
   const isActiveChart = () => workspaceManager.activeChart === cell.chart;
   // A symbol no provider serves PARKS its load: `load:start` fires and no `load:end` ever
   // follows, so a slow settle check is what tells the panel the chart has nothing to read.
-  cell.chart.on('load:start', () => { if (isActiveChart()) refreshAnalyst(900); });
+  // The chart blanks the old market's candles on the identity switch, so the analysis drawn
+  // from them goes at the same moment — not a settle wait later.
+  cell.chart.on('load:start', () => {
+    if (!isActiveChart()) return;
+    if (activePanel === 'ai') aiAnalyst.syncToChart();
+    refreshAnalyst(900);
+  });
   cell.chart.on('load:end', () => { if (isActiveChart()) refreshAnalyst(); });
   cell.chart.on('market:changed', () => {
     if (!isActiveChart()) return;

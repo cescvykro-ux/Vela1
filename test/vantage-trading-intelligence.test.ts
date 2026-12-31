@@ -170,6 +170,74 @@ describe('VANTAGE analyst refresh', () => {
     expect(host.innerHTML).not.toContain('Multi-timeframe');
   });
 
+  it('clears the previous market\'s bias and table as soon as the chart switches market', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+    const host = hostStub();
+    const workspace = chartStub(makeBars(300), 'SERVED');
+    const chart = workspace.active.chart;
+    const analyst = analystFor(host, workspace);
+    await analyst.render();
+    expect(host.innerHTML).toContain('Multi-timeframe');
+    expect(host.innerHTML).toMatch(/BEARISH|BULLISH|NEUTRAL/);
+
+    // The switch: the chart takes the new identity, blanks its candles and parks the load.
+    (chart.market as { symbol: string }).symbol = 'UNSERVED';
+    chart.bars = () => [];
+    const fetches = calls.length;
+    analyst.syncToChart();
+
+    expect(analyst.snapshot).toBeNull();
+    expect(host.innerHTML).not.toContain('Multi-timeframe');
+    expect(host.innerHTML).not.toMatch(/BEARISH|BULLISH|NEUTRAL/);
+    expect(host.innerHTML).toContain('UNSERVED');
+    expect(calls.length).toBe(fetches); // cleared without a fetch
+  });
+
+  it('keeps the analysis when the same market reloads', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', historyFetch(calls));
+    const host = hostStub();
+    const analyst = analystFor(host, chartStub(makeBars(300), 'STABLE'));
+    await analyst.render();
+    const painted = host.innerHTML;
+
+    analyst.syncToChart(); // a reload of the market already on screen
+
+    expect(analyst.snapshot?.symbol).toBe('STABLE');
+    expect(host.innerHTML).toBe(painted);
+  });
+
+  it('does not repaint a superseded render whose frames land after the chart moved on', async () => {
+    vi.stubGlobal('fetch', historyFetch([]));
+    const host = hostStub();
+    const workspace = chartStub(makeBars(300), 'SUPERSEDA');
+    const chart = workspace.active.chart;
+    const analyst = analystFor(host, workspace);
+    await analyst.render();
+    expect(host.innerHTML).toContain('SUPERSEDA');
+
+    // The next market's frames hang while the chart moves on once more.
+    let release = (): void => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', (async (input: string | URL | Request) => {
+      await gate;
+      return historyFetch([])(input);
+    }) as typeof fetch);
+    (chart.market as { symbol: string }).symbol = 'SUPERSEDEB';
+    const pending = analyst.render();
+    (chart.market as { symbol: string }).symbol = 'SUPERSEDEC';
+    chart.bars = () => [];
+    analyst.syncToChart();
+    release();
+    await pending;
+
+    expect(analyst.snapshot).toBeNull();
+    expect(host.innerHTML).not.toContain('Multi-timeframe');
+    expect(host.innerHTML).not.toContain('SUPERSEDEB');
+    expect(host.innerHTML).toContain('SUPERSEDEC');
+  });
+
   it('waits for a registered provider\'s bars instead of reporting the symbol unserved', async () => {
     const calls: string[] = [];
     vi.stubGlobal('fetch', historyFetch(calls));
