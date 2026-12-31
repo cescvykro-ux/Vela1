@@ -1,4 +1,5 @@
 import './vantage.css';
+import type { ChartCell } from '../src/workspace';
 import { VantageWorkspaceManager } from './modules/workspace-manager';
 import { VantageAiAnalyst, type VantageLayerState } from './modules/ai-analyst';
 import { VantageAnnotations } from './modules/annotations';
@@ -67,10 +68,9 @@ const aiAnalyst = new VantageAiAnalyst(document.querySelector<HTMLDivElement>('#
 /** Reconciles the chart's annotation layers with the analyst's toggles. */
 function applyLayers(): void {
   const snapshot = aiAnalyst.snapshot;
-  if (!snapshot) return;
-  const plan = { structure: snapshot.structure, setup: snapshot.setup, ict: snapshot.ict };
+  const plan = snapshot ? { structure: snapshot.structure, setup: snapshot.setup, ict: snapshot.ict } : null;
   (Object.keys(layers) as Array<keyof VantageLayerState>).forEach((layer) => {
-    if (layers[layer]) annotations.apply(layer, plan);
+    if (plan && layers[layer]) annotations.apply(layer, plan);
     else annotations.clearLayer(layer);
   });
 }
@@ -102,7 +102,7 @@ tools.addEventListener('click', (event) => {
     workspaceManager.clearDrawings();
     annotations.clear();
     (Object.keys(layers) as Array<keyof VantageLayerState>).forEach((key) => { layers[key] = false; });
-    void aiAnalyst.render();
+    refreshAnalyst();
     return;
   }
   if (button.dataset.action === 'annotation') {
@@ -266,17 +266,46 @@ document.querySelectorAll<HTMLButtonElement>('.bottom-tab').forEach((tab) =>
     void renderBottom(tab.dataset.bottom ?? 'Positions');
   }));
 
-workspaceManager.workspace.on('cell:active', () => { syncTimeframeSelect(); void switchPanel(activePanel); });
-workspaceManager.workspace.on('layout:changed', () => void switchPanel(activePanel));
-for (const cell of workspaceManager.workspace.cells()) {
-  cell.chart.on('load:end', () => void switchPanel(activePanel));
-  cell.chart.on('market:changed', () => { syncTimeframeSelect(); void switchPanel(activePanel); });
+/**
+ * The panel reads the ACTIVE chart, so it refreshes only for that chart's own events, and
+ * coalesces the burst a single switch fires into one render. Any other cell loading, and the
+ * tabs that do not read the chart at all, cost nothing.
+ */
+let analystRefresh: number | undefined;
+function refreshAnalyst(delay = 60): void {
+  if (activePanel !== 'ai') return;
+  if (analystRefresh !== undefined) window.clearTimeout(analystRefresh);
+  analystRefresh = window.setTimeout(() => {
+    analystRefresh = undefined;
+    if (activePanel === 'ai') void aiAnalyst.render();
+  }, delay);
 }
+
+function bindPanelEvents(cell: ChartCell): void {
+  const isActiveChart = () => workspaceManager.activeChart === cell.chart;
+  // A symbol no provider serves PARKS its load: `load:start` fires and no `load:end` ever
+  // follows, so a slow settle check is what tells the panel the chart has nothing to read.
+  // The chart blanks the old market's candles on the identity switch, so the analysis drawn
+  // from them goes at the same moment — not a settle wait later.
+  cell.chart.on('load:start', () => {
+    if (!isActiveChart()) return;
+    if (activePanel === 'ai') aiAnalyst.syncToChart();
+    refreshAnalyst(900);
+  });
+  cell.chart.on('load:end', () => { if (isActiveChart()) refreshAnalyst(); });
+  cell.chart.on('market:changed', () => {
+    if (!isActiveChart()) return;
+    syncTimeframeSelect();
+    refreshAnalyst();
+  });
+}
+
+workspaceManager.workspace.on('cell:active', () => { syncTimeframeSelect(); refreshAnalyst(); });
+workspaceManager.workspace.on('layout:changed', () => refreshAnalyst());
+for (const cell of workspaceManager.workspace.cells()) bindPanelEvents(cell);
 workspaceManager.workspace.on('cell:created', ({ id }) => {
   const cell = workspaceManager.workspace.cell(id);
-  if (!cell) return;
-  cell.chart.on('load:end', () => void switchPanel(activePanel));
-  cell.chart.on('market:changed', () => { syncTimeframeSelect(); void switchPanel(activePanel); });
+  if (cell) bindPanelEvents(cell);
 });
 
 syncTimeframeSelect();

@@ -15,7 +15,7 @@ import {
   type VantageStructure,
   type VantageTradeSetup,
 } from '../../src/vantage';
-import { loadFrames } from './market-data';
+import { loadFramesCached } from './market-data';
 
 export interface VantageLayerState {
   structure: boolean;
@@ -58,6 +58,10 @@ const LAYER_LABELS: Array<{ key: keyof VantageLayerState; label: string }> = [
 
 export class VantageAiAnalyst {
   snapshot: VantageAnalystSnapshot | null = null;
+  /** The market the panel is currently describing — analysis or the no-data state. */
+  private paintedMarket: { symbol: string; timeframe: string } | null = null;
+  /** Bumped by every render and every market change; a superseded render never paints. */
+  private renderId = 0;
 
   constructor(
     private readonly host: HTMLElement,
@@ -65,15 +69,48 @@ export class VantageAiAnalyst {
     private readonly options: { layers: VantageLayerState; onLayersChanged: () => void },
   ) {}
 
+  /**
+   * Drops an analysis that belongs to another market, before anything is fetched. The chart
+   * blanks its candles the moment its market identity changes, so a snapshot built from them
+   * describes a series the chart no longer shows: a symbol the provider rejects would keep
+   * the previous market's bias and multi-timeframe table on screen until its empty answer
+   * settles — or forever, when the load parks. A reload of the SAME market is left alone.
+   */
+  syncToChart(): void {
+    const chart = this.getWorkspace().active.chart;
+    const symbol = chart.market.symbol ?? 'BTCUSDT';
+    const timeframe = chart.market.timeframe ?? '—';
+    if (this.dropStaleSnapshot(symbol, timeframe, chart.data.resolve(symbol)?.provider ?? null)) {
+      this.renderId += 1; // a render still waiting on the old market's frames must not repaint it
+    }
+  }
+
   async render(): Promise<void> {
     const chart = this.getWorkspace().active.chart;
     const context = captureVantageContext(chart, { bars: 500 });
+    const symbol = context.market.symbol ?? 'BTCUSDT';
+    const timeframe = context.market.timeframe ?? '—';
+    const renderId = ++this.renderId;
+
+    this.dropStaleSnapshot(symbol, timeframe, context.resolvedProvider);
+
+    if (context.latest === null) {
+      // The analyst reads the active chart's own bars. When it has none, fetching this
+      // symbol elsewhere would report a bias the chart itself cannot show.
+      this.snapshot = null;
+      this.paintUnavailable(symbol, timeframe, context.resolvedProvider);
+      this.options.onLayersChanged();
+      return;
+    }
+
     const analysis = analyzeVantageContext(context);
     const structure = analyzeVantageStructure(context.bars);
     const ict = analyzeVantageIctLevels(context.bars);
     const sessions = analyzeVantageSessions(context.bars);
-    const symbol = context.market.symbol ?? 'BTCUSDT';
-    const frames = await loadFrames(symbol, VANTAGE_MTF_TIMEFRAMES, 200);
+    const frames = await loadFramesCached(symbol, VANTAGE_MTF_TIMEFRAMES, 200);
+    // The chart may have moved to another market while these frames were in flight; a newer
+    // render, or the market change itself, owns the panel from here on.
+    if (renderId !== this.renderId || !this.isCurrentMarket(symbol, timeframe)) return;
     const bias = analyzeVantageBias(frames);
     const setup = buildVantageSetup(structure, {
       price: context.latest?.close ?? 0,
@@ -83,15 +120,54 @@ export class VantageAiAnalyst {
       riskPercent: PAPER_RISK_PERCENT,
     });
 
-    this.snapshot = { symbol, timeframe: context.market.timeframe ?? '—', analysis, structure, ict, sessions, bias, setup };
+    this.snapshot = { symbol, timeframe, analysis, structure, ict, sessions, bias, setup };
     this.paint();
     this.options.onLayersChanged();
+  }
+
+  /**
+   * Clears the panel when the market it describes is no longer the chart's. Returns whether
+   * anything was dropped, so a caller can retire the renders still in flight for it.
+   */
+  private dropStaleSnapshot(symbol: string, timeframe: string, provider: string | null): boolean {
+    const painted = this.paintedMarket;
+    if (painted && painted.symbol === symbol && painted.timeframe === timeframe) return false;
+    if (!painted && !this.snapshot) return false; // nothing on screen yet
+    this.snapshot = null;
+    this.paintUnavailable(symbol, timeframe, provider);
+    this.options.onLayersChanged();
+    return true;
+  }
+
+  private isCurrentMarket(symbol: string, timeframe: string): boolean {
+    const market = this.getWorkspace().active.chart.market;
+    return (market.symbol ?? 'BTCUSDT') === symbol && (market.timeframe ?? '—') === timeframe;
+  }
+
+  private paintUnavailable(symbol: string, timeframe: string, provider: string | null): void {
+    this.paintedMarket = { symbol, timeframe };
+    // No provider at all is a dead end; a registered provider with no bars yet is a chart
+    // that is still loading (or whose source came back empty).
+    const state = provider === null ? 'NO MARKET DATA' : 'AWAITING BARS';
+    const source = provider === null
+      ? 'No registered provider can serve this symbol.'
+      : `The ${escapeHtml(provider)} chart has not painted its bars yet.`;
+    this.host.innerHTML = `
+      <div class="analyst-head">
+        <div>
+          <div class="analyst-symbol">${escapeHtml(symbol)} · ${escapeHtml(timeframe)}</div>
+          <div class="analyst-bias neutral">${state}</div>
+        </div>
+        <div class="analyst-price">—</div>
+      </div>
+      <p class="panel-message">The analyst reads the active chart's own bars, and this chart has none. ${source} No bias, structure or multi-timeframe table is shown until the chart loads.</p>`;
   }
 
   private paint(): void {
     const snapshot = this.snapshot;
     if (!snapshot) return;
     const { analysis, structure, ict, sessions, bias, setup, symbol, timeframe } = snapshot;
+    this.paintedMarket = { symbol, timeframe };
     const biasClass = bias.bias === 'bullish' ? 'bull' : bias.bias === 'bearish' ? 'bear' : 'neutral';
     const setupClass = setup.direction === 'long' ? 'bull' : setup.direction === 'short' ? 'bear' : 'neutral';
 

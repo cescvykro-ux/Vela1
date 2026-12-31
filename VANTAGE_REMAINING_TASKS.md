@@ -14,18 +14,22 @@ the gap register in `VANTAGE_FEATURE_INVENTORY.md`.
 - Object tree and data window (the workspace sidebar is off by default).
 - Paper fills as chart marks, and modelled paper positions with an unrealised P&L.
 
-## Fix the refresh pattern before adding polling
+## Panel refresh (done)
 
-- The analyst panel and the watchlist re-fetch all their data on every chart `load:end` and
-  `market:changed` event: 30 ticker requests in half a second and 49 history requests in seven
-  seconds were logged while four cells started. Cache the frames and tickers, debounce the
-  panel refresh, and only then add a poll timer.
-- The analyst paints once before the first bars arrive and shows "No usable last price is
-  available" until the next repaint. Hold the first render until `load:end`.
-- Label which timeframe the multi-timeframe bias covers, so a bearish bias next to a bullish
-  active-chart structure does not read as a contradiction.
-- Key the analyst off the active chart's own data state: a cell that shows "No registered
-  provider serves …" currently still gets a bias and MTF table from the market API.
+The panel now refreshes only for the active chart's own events, coalesced into one render, and
+caches the nine-timeframe frames per symbol for a minute with in-flight de-duplication. The
+watchlist fetches at tab open only. A chart with no bars shows the analyst's no-data state
+instead of a bias fetched for that symbol elsewhere, and switching the active chart's market
+clears the previous market's bias and table at once rather than at the settle refresh.
+
+Still open from that work:
+
+- Add a poll timer for the watchlist now that opening it no longer costs a request per chart
+  event.
+- Hold the first analyst paint until the active chart reports its first bars, so a cold start
+  does not flash the waiting state.
+- State in the bias headline which timeframes it aggregates, so a bearish bias next to a
+  bullish active-chart structure does not read as a contradiction.
 
 ## Requires external credentials or services
 
